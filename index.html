@@ -1,0 +1,1075 @@
+<!DOCTYPE html>
+<html lang="ja">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>🐷 豚キャラ爆走！高速道路大冒険</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    body {
+      background: #000;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      height: 100vh;
+      overflow: hidden;
+      font-family: 'Hiragino Kaku Gothic Pro', 'Yu Gothic', sans-serif;
+      touch-action: none;
+    }
+
+    canvas {
+      display: block;
+      image-rendering: -moz-crisp-edges;
+      image-rendering: pixelated;
+    }
+
+    #touchLeft,
+    #touchRight,
+    #touchJump {
+      display: none;
+      position: fixed;
+      z-index: 100;
+      opacity: 0.25;
+      border: 3px solid #fff;
+      border-radius: 16px;
+      color: #fff;
+      font-size: 28px;
+      font-weight: bold;
+      text-align: center;
+      user-select: none;
+      -webkit-user-select: none;
+      pointer-events: auto;
+    }
+
+    #touchLeft {
+      bottom: 20px;
+      left: 20px;
+      width: 90px;
+      height: 90px;
+      line-height: 84px;
+    }
+
+    #touchRight {
+      bottom: 20px;
+      left: 130px;
+      width: 90px;
+      height: 90px;
+      line-height: 84px;
+    }
+
+    #touchJump {
+      bottom: 20px;
+      right: 20px;
+      width: 110px;
+      height: 90px;
+      line-height: 84px;
+    }
+
+    @media (pointer: coarse) {
+
+      #touchLeft,
+      #touchRight,
+      #touchJump {
+        display: block;
+      }
+    }
+  </style>
+</head>
+
+<body>
+
+  <canvas id="gameCanvas"></canvas>
+
+  <div id="touchLeft">◀</div>
+  <div id="touchRight">▶</div>
+  <div id="touchJump">JUMP</div>
+
+  <script>
+    // ============================================================
+    //  🐷 豚キャラ爆走！高速道路大冒険
+    //  - けっきょく南極大冒険リスペクトの奥スクロールゲーム
+    // ============================================================
+
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    ctx.imageSmoothingEnabled = false;
+
+    // 論理サイズ
+    const LOGIC_W = 800;
+    const LOGIC_H = 450;
+    
+    // 解像度調整（Retina対応）
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = LOGIC_W * dpr;
+    canvas.height = LOGIC_H * dpr;
+    ctx.scale(dpr, dpr);
+    
+    // スタイル指定（見た目のサイズ）
+    canvas.style.width = LOGIC_W + 'px';
+    canvas.style.height = LOGIC_H + 'px';
+
+    // --- 画像読み込み ---
+    const playerImg = new Image();
+    playerImg.src = 'tonteko_bike.png';
+
+    // --- 画面サイズ ---
+    function resize() {
+      const ratio = 16 / 9;
+      let w = window.innerWidth;
+      let h = window.innerHeight;
+      if (w / h > ratio) { w = h * ratio; } else { h = w / ratio; }
+      canvas.style.width = w + 'px';
+      canvas.style.height = h + 'px';
+    }
+    resize();
+    window.addEventListener('resize', resize);
+
+    // --- ゲーム定数 ---
+    // ほぼ全面を道にするためさらに大幅に拡張
+    const ROAD_W = 10000;
+    const SEG_LEN = 200;
+    const DRAW_DIST = 150;
+    const TOTAL_SEGMENTS = 1500; // スピード低下に合わせて1ステージの長さを短縮
+    const LANE_COUNT = 3;
+
+    // --- 色定義 ---
+    const COLORS = {
+      sky1: '#0a0a2e', sky2: '#1a1a4e',
+      road1: '#333', road2: '#2a2a2a',
+      curb1: '#ff4444', curb2: '#ffffff',
+      strip1: '#ffffff', strip2: '#333',
+      grass1: '#0a3a0a', grass2: '#0c420c',
+      building: ['#1a1a3a', '#2a1a3a', '#1a2a3a', '#2a2a4a']
+    };
+
+    // --- ゲーム状態 ---
+    let gameState = 'title'; // title, playing, result
+    let time = 0;
+    let collisionCount = 0;
+    let score = 0;
+    let speed = 0;
+    let maxSpeed = SEG_LEN * 45; // 少しスピードを上げて爽快感を出す
+    let position = 0;
+    let playerX = 0; // -1 ~ 1
+    let playerY = 0; // ジャンプ高さ
+    let jumpVel = 0;
+    let isJumping = false;
+    let turbo = false;
+    let turboTimer = 0;
+    let hitTimer = 0; // 足止め時間
+    let invincTimer = 0; // 無敵時間
+    let shake = 0;
+    let hitAngle = 0; // 衝突時ののけぞり角度
+
+    // --- 入力 ---
+    const keys = {};
+    window.addEventListener('keydown', e => { keys[e.key] = true; });
+    window.addEventListener('keyup', e => { keys[e.key] = false; });
+
+    // タッチ対応
+    const touches = { left: false, right: false, jump: false };
+    function addTouchEvents(id, key) {
+      const el = document.getElementById(id);
+      el.addEventListener('touchstart', e => { e.preventDefault(); touches[key] = true; });
+      el.addEventListener('touchend', e => { e.preventDefault(); touches[key] = false; });
+      el.addEventListener('touchcancel', e => { touches[key] = false; });
+    }
+    addTouchEvents('touchLeft', 'left');
+    addTouchEvents('touchRight', 'right');
+    addTouchEvents('touchJump', 'jump');
+
+    // タップでタイトルから開始
+    canvas.addEventListener('click', () => {
+      if (gameState === 'title' || gameState === 'gameOver' || gameState === 'stageClear') {
+        startGame();
+      }
+    });
+    canvas.addEventListener('touchstart', (e) => {
+      if (gameState === 'title' || gameState === 'gameOver') {
+        startGame();
+      }
+    });
+
+    // --- 道路セグメント ---
+    let segments = [];
+
+    function buildRoad() {
+      segments = [];
+      for (let i = 0; i < TOTAL_SEGMENTS; i++) {
+        let curve = 0;
+        let hill = 0;
+        // カーブ
+        if (i > 50 && i < 200) curve = 2;
+        if (i > 250 && i < 400) curve = -3;
+        if (i > 500 && i < 700) curve = 4;
+        if (i > 800 && i < 950) curve = -2;
+        if (i > 1000 && i < 1200) curve = 3;
+        if (i > 1400 && i < 1600) curve = -4;
+        if (i > 1800 && i < 2000) curve = 2.5;
+        if (i > 2200 && i < 2400) curve = -3.5;
+        if (i > 2600 && i < 2800) curve = 5;
+        // 丘
+        if (i > 100 && i < 180) hill = 3;
+        if (i > 300 && i < 380) hill = -2;
+        if (i > 600 && i < 680) hill = 4;
+        if (i > 900 && i < 960) hill = -3;
+        if (i > 1200 && i < 1300) hill = 2;
+        if (i > 1600 && i < 1700) hill = -4;
+        if (i > 2000 && i < 2100) hill = 3;
+        if (i > 2400 && i < 2500) hill = -2;
+
+        segments.push({
+          curve: curve,
+          hill: hill,
+          obstacles: [],
+          items: [],
+          hasBuilding: Math.random() < 0.03,
+          buildingHeight: 50 + Math.random() * 150,
+          buildingColor: COLORS.building[Math.floor(Math.random() * COLORS.building.length)],
+          buildingSide: Math.random() < 0.5 ? -1 : 1,
+          hasLight: i % 25 === 0,
+          cumCurve: 0
+        });
+      }
+      
+      // 累積カーブの事前計算
+      let cur = 0;
+      for (let i = 0; i < TOTAL_SEGMENTS; i++) {
+        cur += segments[i].curve;
+        segments[i].cumCurve = cur;
+      }
+
+      // 障害物配置
+      // 元は 15 + ... だったが、間隔を空けて数を減らす
+      for (let i = 80; i < TOTAL_SEGMENTS - 50; i += 30 + Math.floor(Math.random() * 40)) {
+        const lane = (Math.random() - 0.5) * 1.4;
+        const type = Math.random();
+        let obs;
+        if (type < 0.5) {
+          obs = { x: lane, type: 'car', color: ['#e44', '#44e', '#ee4', '#4e4', '#e4e'][Math.floor(Math.random() * 5)] };
+        } else {
+          obs = { x: lane, type: 'cone' };
+        }
+        segments[i].obstacles.push(obs);
+      }
+
+    }
+
+    // --- ゲーム開始 ---
+    function startGame() {
+      gameState = 'playing';
+      time = 0;
+      collisionCount = 0;
+      speed = 0;
+      position = 0;
+      playerX = 0;
+      playerY = 0;
+      jumpVel = 0;
+      isJumping = false;
+      turbo = false;
+      turboTimer = 0;
+      hitTimer = 0;
+      invincTimer = 0;
+      buildRoad();
+    }
+
+    // --- 3D射影 ---
+    function project(x, y, z, camX, camY, camZ) {
+      const scale = 1 / (z - camZ);
+      return {
+        x: LOGIC_W / 2 + (x - camX) * scale * LOGIC_W / 2,
+        y: LOGIC_H / 2 - (y - camY) * scale * LOGIC_H / 2,
+        s: scale
+      };
+    }
+
+    // --- 描画ヘルパー ---
+    function drawPoly(ctx, x1, y1, x2, y2, x3, y3, x4, y4, color) {
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.lineTo(x3, y3);
+      ctx.lineTo(x4, y4);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // --- 豚キャラ描画 ---
+    function drawPig(cx, cy, scale) {
+      const s = Math.max(scale * 18000, 0.3);
+      const bikeY = cy;
+
+      ctx.save();
+      const imgAspect = playerImg.naturalWidth / playerImg.naturalHeight;
+      const drawHeight = s * 80; 
+      const drawWidth = drawHeight * imgAspect;
+      
+      const tireY = bikeY + (isJumping ? -playerY * s * 0.8 : 0);
+      const py = tireY - s * 25 - (isJumping ? playerY * s * 0.3 : 0);
+      const drawY = tireY - drawHeight * 0.85;
+
+      // 無敵時の点滅
+      if (invincTimer > 0 && Math.floor(performance.now() / 100) % 2 === 0) {
+        ctx.globalAlpha = 0.4;
+      }
+
+      if (playerImg.complete && playerImg.naturalWidth > 0) {
+        ctx.drawImage(playerImg, cx - drawWidth / 2, drawY, drawWidth, drawHeight);
+      } else {
+        ctx.fillStyle = '#ffccaa';
+        ctx.fillRect(cx - s * 15, py - s * 15, s * 30, s * 30);
+      }
+      ctx.globalAlpha = 1.0;
+
+      // ターボエフェクト
+      if (turbo) {
+        const flameLen = (10 + Math.random() * 15) * s;
+        ctx.fillStyle = `hsl(${20 + Math.random() * 30}, 100%, ${50 + Math.random() * 30}%)`;
+        ctx.globalAlpha = 0.8;
+        ctx.beginPath();
+        ctx.moveTo(cx - s * 6, tireY + s * 2);
+        ctx.lineTo(cx, tireY + s * 2 + flameLen);
+        ctx.lineTo(cx + s * 6, tireY + s * 2);
+        ctx.closePath();
+        ctx.fill();
+        ctx.globalAlpha = 1.0;
+      }
+
+      // ヒットエフェクト
+      if (hitTimer > 30) {
+        ctx.fillStyle = `rgba(255,255,255,${(hitTimer-30)/30})`;
+        ctx.font = `bold ${s*40}px sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.fillText('💥', cx, py - s*20);
+        
+        for(let i=0; i<5; i++) {
+          ctx.fillStyle = '#ff0';
+          const fx = cx + (Math.random()-0.5)*s*60;
+          const fy = py + (Math.random()-0.5)*s*60;
+          ctx.fillText('✦', fx, fy);
+        }
+      }
+
+      ctx.restore();
+    }
+
+    // --- 障害物描画 ---
+    function drawObstacle(obs, cx, cy, scale) {
+      const s = scale * 30000;
+      if (s < 0.1) return;
+
+      if (obs.type === 'car') {
+        // 車
+        ctx.fillStyle = obs.color;
+        ctx.fillRect(cx - s * 15, cy - s * 18, s * 30, s * 18);
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(cx - s * 12, cy - s * 16, s * 24, s * 8);
+        ctx.fillStyle = '#111';
+        ctx.beginPath();
+        ctx.ellipse(cx - s * 10, cy, s * 5, s * 4, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.ellipse(cx + s * 10, cy, s * 5, s * 4, 0, 0, Math.PI * 2);
+        ctx.fill();
+        // テールランプ
+        ctx.fillStyle = '#f00';
+        ctx.fillRect(cx - s * 15, cy - s * 15, s * 3, s * 4);
+        ctx.fillRect(cx + s * 12, cy - s * 15, s * 3, s * 4);
+      } else if (obs.type === 'cone') {
+        // コーン
+        ctx.fillStyle = '#ff6600';
+        ctx.beginPath();
+        ctx.moveTo(cx, cy - s * 18);
+        ctx.lineTo(cx - s * 6, cy);
+        ctx.lineTo(cx + s * 6, cy);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(cx - s * 4, cy - s * 10, s * 8, s * 3);
+      } else if (obs.type === 'drunk') {
+        // 酔っ払い
+        ctx.fillStyle = '#cc9966';
+        ctx.beginPath();
+        ctx.ellipse(cx, cy - s * 12, s * 5, s * 5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#336';
+        ctx.fillRect(cx - s * 5, cy - s * 7, s * 10, s * 12);
+        // 赤い顔
+        ctx.fillStyle = '#e66';
+        ctx.beginPath();
+        ctx.ellipse(cx - s * 2, cy - s * 11, s * 2, s * 1.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.ellipse(cx + s * 2, cy - s * 11, s * 2, s * 1.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (obs.type === 'cat') {
+        // 猫
+        ctx.fillStyle = '#f90';
+        ctx.beginPath();
+        ctx.ellipse(cx, cy - s * 4, s * 6, s * 4, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.ellipse(cx + s * 5, cy - s * 7, s * 3, s * 3, 0, 0, Math.PI * 2);
+        ctx.fill();
+        // 耳
+        ctx.beginPath();
+        ctx.moveTo(cx + s * 3, cy - s * 10);
+        ctx.lineTo(cx + s * 5, cy - s * 13);
+        ctx.lineTo(cx + s * 7, cy - s * 10);
+        ctx.closePath();
+        ctx.fill();
+        // 目
+        ctx.fillStyle = '#0f0';
+        ctx.beginPath();
+        ctx.ellipse(cx + s * 4, cy - s * 7.5, s * 1, s * 1.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.ellipse(cx + s * 6.5, cy - s * 7.5, s * 1, s * 1.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // --- アイテム描画 ---
+    function drawItem(item, cx, cy, scale) {
+      const s = scale * 15000;
+      if (s < 0.1) return;
+      const bob = Math.sin(performance.now() / 200) * s * 3;
+
+      if (item.type === 'tonteki') {
+        // とんてき（肉）
+        ctx.fillStyle = '#cc4422';
+        ctx.beginPath();
+        ctx.ellipse(cx, cy - s * 10 + bob, s * 7, s * 5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffcc88';
+        ctx.beginPath();
+        ctx.ellipse(cx, cy - s * 10 + bob, s * 5, s * 3, 0, 0, Math.PI * 2);
+        ctx.fill();
+        // キラキラ
+        ctx.fillStyle = '#fff';
+        ctx.globalAlpha = 0.5 + Math.sin(performance.now() / 150) * 0.5;
+        ctx.font = `${s * 6}px sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.fillText('✦', cx + s * 6, cy - s * 14 + bob);
+        ctx.globalAlpha = 1;
+      } else if (item.type === 'noren') {
+        // のれん
+        ctx.fillStyle = '#8b0000';
+        ctx.fillRect(cx - s * 8, cy - s * 18 + bob, s * 16, s * 14);
+        ctx.fillStyle = '#fff';
+        ctx.font = `bold ${Math.max(s * 5, 6)}px sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.fillText('酒', cx, cy - s * 9 + bob);
+        // のれんの切れ目
+        ctx.strokeStyle = '#8b0000';
+        ctx.lineWidth = s * 0.5;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy - s * 18 + bob);
+        ctx.lineTo(cx, cy - s * 4 + bob);
+        ctx.stroke();
+      }
+    }
+
+    // --- 街灯描画 ---
+    function drawStreetLight(cx, cy, scale, side, roadW) {
+      const s = scale * 15000;
+      if (s < 0.2) return;
+      // 道路の端（roadW）の少し外側に配置する
+      const lx = cx + side * (roadW + s * 10);
+      ctx.strokeStyle = '#666';
+      ctx.lineWidth = s * 2;
+      ctx.beginPath();
+      ctx.moveTo(lx, cy);
+      ctx.lineTo(lx, cy - s * 50);
+      ctx.lineTo(lx - side * s * 8, cy - s * 52);
+      ctx.stroke();
+      // 光
+      ctx.fillStyle = 'rgba(255,220,100,0.8)';
+      ctx.beginPath();
+      ctx.ellipse(lx - side * s * 8, cy - s * 52, s * 4, s * 3, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // --- ビル描画 ---
+    function drawBuilding(seg, cx, cy, scale, roadW) {
+      const s = scale * 15000;
+      if (s < 0.15) return;
+      // 道路の端（roadW）の少し外側に配置する
+      const bx = cx + seg.buildingSide * (roadW + s * 15);
+      const bw = s * 30;
+      const bh = s * seg.buildingHeight;
+      ctx.fillStyle = seg.buildingColor;
+      ctx.fillRect(bx - bw / 2, cy - bh, bw, bh);
+      // 窓
+      ctx.fillStyle = 'rgba(255,220,100,0.6)';
+      const winSize = s * 3;
+      for (let wy = cy - bh + s * 5; wy < cy - s * 5; wy += s * 10) {
+        for (let wx = bx - bw / 2 + s * 4; wx < bx + bw / 2 - s * 2; wx += s * 8) {
+          if (Math.random() < 0.7) {
+            ctx.fillRect(wx, wy, winSize, winSize);
+          }
+        }
+      }
+    }
+
+    // --- 星空描画 ---
+    let stars = [];
+    for (let i = 0; i < 100; i++) {
+      stars.push({ x: Math.random() * LOGIC_W, y: Math.random() * 200, size: Math.random() * 2 + 0.5, twinkle: Math.random() * Math.PI * 2 });
+    }
+
+    function drawSky() {
+      const grd = ctx.createLinearGradient(0, 0, 0, LOGIC_H * 0.55);
+      grd.addColorStop(0, '#050520');
+      grd.addColorStop(0.5, '#0a0a3e');
+      grd.addColorStop(1, '#1a1a5e');
+      ctx.fillStyle = grd;
+      ctx.fillRect(0, 0, LOGIC_W, LOGIC_H * 0.55);
+
+      // 星
+      const t = performance.now() / 1000;
+      for (const star of stars) {
+        const alpha = 0.4 + Math.sin(t * 2 + star.twinkle) * 0.4;
+        ctx.fillStyle = `rgba(255,255,255,${alpha})`;
+        ctx.fillRect(star.x, star.y, star.size, star.size);
+      }
+
+      // 月
+      ctx.fillStyle = '#ffe';
+      ctx.beginPath();
+      ctx.arc(LOGIC_W * 0.81, 60, 25, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#050520';
+      ctx.beginPath();
+      ctx.arc(LOGIC_W * 0.825, 55, 22, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // --- ゴール看板 ---
+    function drawGoalSign(cx, cy, scale, roadW) {
+      const s = scale * 15000;
+      if (s < 0.2) return;
+      
+      // アーチの左右の柱
+      ctx.fillStyle = '#ccc';
+      const pW = s * 4;
+      const pH = s * 60;
+      // 左の柱
+      ctx.fillRect(cx - roadW - pW, cy - pH, pW, pH);
+      // 右の柱
+      ctx.fillRect(cx + roadW, cy - pH, pW, pH);
+      
+      // 上部の梁（はり）
+      ctx.fillStyle = '#e44';
+      ctx.fillRect(cx - roadW - pW, cy - pH, (roadW + pW) * 2, s * 20);
+      
+      // 縁取り
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = s * 2;
+      ctx.strokeRect(cx - roadW - pW, cy - pH, (roadW + pW) * 2, s * 20);
+
+      // テキスト
+      ctx.fillStyle = '#fff';
+      ctx.font = `bold ${Math.max(s * 12, 10)}px sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.fillText('GOAL', cx, cy - pH + s * 14);
+    }
+
+    // --- メインアップデート ---
+    function update(dt) {
+      if (gameState !== 'playing') return;
+
+      // タイム加算
+      time += dt;
+      // タイマー更新
+      if (hitTimer > 0) hitTimer -= dt * 60;
+      if (invincTimer > 0) invincTimer -= dt * 60;
+
+      // 画面揺れの減衰
+      if (shake > 0) {
+        shake *= 0.9;
+        if (shake < 0.1) shake = 0;
+      }
+
+      // 加速・減速
+      const accel = turbo ? maxSpeed * 1.8 : maxSpeed;
+      if (hitTimer > 0) {
+        hitTimer -= dt * 60;
+        speed *= 0.98;
+      } else {
+        speed += (accel - speed) * dt * (turbo ? 2 : 0.8);
+      }
+      if (speed < 0) speed = 0;
+
+      // ターボタイマー
+      if (turbo) {
+        turboTimer -= dt;
+        if (turboTimer <= 0) {
+          turbo = false;
+        }
+      }
+
+      // 左右移動
+      const handling = 1.2;
+      if (keys['ArrowLeft'] || keys['a'] || touches.left) playerX -= handling * dt;
+      if (keys['ArrowRight'] || keys['d'] || touches.right) playerX += handling * dt;
+      if (playerX < -1) playerX = -1;
+      if (playerX > 1) playerX = 1;
+
+      // ジャンプ
+      if ((keys[' '] || keys['ArrowUp'] || touches.jump) && !isJumping) {
+        isJumping = true;
+        jumpVel = 400;
+      }
+      if (isJumping) {
+        playerY += jumpVel * dt;
+        jumpVel -= 800 * dt;
+        if (playerY <= 0) {
+          playerY = 0;
+          isJumping = false;
+          jumpVel = 0;
+        }
+      }
+
+      // 移動
+      position += speed * dt;
+
+      // ゴール判定
+      if (position >= (TOTAL_SEGMENTS - 10) * SEG_LEN) {
+        gameState = 'result';
+        return;
+      }
+
+      // 当たり判定
+      const pSeg = Math.floor(position / SEG_LEN) % segments.length;
+      const pFrac = (position % SEG_LEN) / SEG_LEN;
+      // プレイヤーがいる現在の正確なカメラオフセット（補間込み）
+      const baseCumCurve = segments[pSeg].cumCurve + segments[pSeg].curve * pFrac;
+
+      for (let i = pSeg; i <= pSeg + 1 && i < segments.length; i++) {
+        const s = segments[i];
+        for (const obs of s.obstacles) {
+          const obsZ = (i + 0.5) * SEG_LEN;
+          const dz = Math.abs(obsZ - position);
+          
+          if (dz < 150) { // 最高速での「すり抜け」を防止するために拡大
+            // 道路のズレを「道路幅単位」に正確に変換（障害物がある中央地点 0.5 を正確に計算）
+            const roadXOffset = (s.cumCurve + s.curve * 0.5 - baseCumCurve) * 0.04;
+            // 描画時の 0.8 倍というスケールも加味して比較
+            const dx = Math.abs((roadXOffset + obs.x * 0.8) - (playerX * 0.8));
+            
+            // 車: 0.15, コーン: 0.08 (完成された精密仕様)
+            const threshold = (obs.type === 'car') ? 0.15 : 0.08;
+            
+            if (dx < threshold && !isJumping && invincTimer <= 0) {
+              hitTimer = 60; // 足止め
+              invincTimer = 120; // 無敵時間は長めに
+              collisionCount++;
+              shake = 15; 
+              speed = 0; 
+              position += 40; 
+              playerX += (playerX > (roadXOffset + obs.x * 0.8) ? 0.15 : -0.15);
+            }
+          }
+        }
+      }
+    }
+
+    // --- メイン描画 ---
+    function draw() {
+      // 描画ごとに座標系をリセットして保護する
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      
+      /*
+      if (shake > 0) {
+        ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
+      }
+      */
+      
+      // clearRect ではなく黒塗りで残像を消去
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, LOGIC_W, LOGIC_H);
+      ctx.imageSmoothingEnabled = false;
+
+      if (gameState === 'result') {
+        drawResultScreen();
+        return;
+      }
+      if (gameState === 'title') {
+        drawTitleScreen();
+        return;
+      }
+
+      drawSky();
+
+      // 遠景の都市シルエット
+      ctx.fillStyle = '#0a0a2a';
+      for (let i = 0; i < 20; i++) {
+        const bx = i * 45 + 10;
+        const bh = 20 + Math.sin(i * 1.7) * 15 + Math.cos(i * 0.8) * 10;
+        ctx.fillRect(bx, LOGIC_H * 0.5 - bh, 35, bh);
+      }
+
+      // 画面の下半分（道路の隙間）を芝生の色で初期化しておく
+      ctx.fillStyle = COLORS.grass2;
+      ctx.fillRect(0, LOGIC_H * 0.55, LOGIC_W, LOGIC_H * 0.45);
+
+      // 道路描画
+      const baseSegIdx = Math.floor(position / SEG_LEN);
+      let cx = 0, cy = 0;
+      let prevP = null;
+
+      // 各セグメントの投影座標を事前計算
+      const projected = [];
+      let cumCurve = 0;
+      let cumHill = 0;
+      let playerDrawn = false;
+
+      const camY = 1000 + segments[baseSegIdx % segments.length].hill;
+      let worldY = 0;
+      const cameraHeight = 1200; // 視点の高さ
+
+      for (let i = 0; i < DRAW_DIST; i++) {
+        const idx = (baseSegIdx + i) % segments.length;
+        const seg = segments[idx];
+        cumCurve += seg.curve;
+        cumHill += seg.hill;
+
+        // Z座標
+        const z = Math.max((i + 1) * SEG_LEN - (position % SEG_LEN), 10);
+        const screenScale = SEG_LEN / z;
+        const roadW = ROAD_W * screenScale * 0.5;
+
+        // X座標: 道路自体は左右に動かさず、常に画面中央を基準とする（キャラクター目線で道路が中心に固定）
+        const pFrac = (position % SEG_LEN) / SEG_LEN;
+        // X座標: 道路が画面中央からカーブに応じて左右に逸れていくようにする（補間を入れて跳ねを防止）
+        const sx = LOGIC_W / 2 + (seg.cumCurve - (segments[baseSegIdx].cumCurve + segments[baseSegIdx].curve * pFrac)) * screenScale * LOGIC_W * 0.05;
+
+        // Y座標: 遠近法（手前ほど下、奥ほど地平線）に基づく計算
+        const worldY = (cumHill - seg.hill * pFrac) * 40;
+        const sy = LOGIC_H * 0.55 + (cameraHeight - worldY) * screenScale;
+
+        // ビルや障害物など、描画関数への引数として渡すスケール。
+        // 描画関数内の 15000 という係数が大きすぎるため、0.25 を掛けて見た目のサイズを調整
+        const objScale = 0.25 / z;
+
+        projected.push({ x: sx, y: sy, w: roadW, s: objScale, seg: seg, idx: idx, z: z });
+      }
+
+      // 後ろから描画
+      for (let i = projected.length - 1; i >= 1; i--) {
+        const p = projected[i];
+        const pp = projected[i - 1];
+        const idx = p.idx;
+        const stripe = (Math.floor((baseSegIdx + i) / 3)) % 2;
+
+        // 地面
+        const grassColor = stripe ? COLORS.grass1 : COLORS.grass2;
+        ctx.fillStyle = grassColor;
+        const gH = pp.y - p.y;
+        ctx.fillRect(0, gH >= 0 ? p.y : pp.y, LOGIC_W, Math.abs(gH) + 1);
+
+        // 道路 (pp.y をわずかに +1 して隙間を埋める)
+        const roadColor = stripe ? COLORS.road1 : COLORS.road2;
+        drawPoly(ctx, p.x - p.w, p.y, pp.x - pp.w, pp.y + 1, pp.x + pp.w, pp.y + 1, p.x + p.w, p.y, roadColor);
+
+        // 縁石
+        const curbW = p.w * 0.05;
+        const curbColor = stripe ? COLORS.curb1 : COLORS.curb2;
+        drawPoly(ctx, p.x - p.w - curbW, p.y, pp.x - pp.w - pp.w * 0.05, pp.y + 1, pp.x - pp.w, pp.y + 1, p.x - p.w, p.y, curbColor);
+        drawPoly(ctx, p.x + p.w, p.y, pp.x + pp.w, pp.y + 1, pp.x + pp.w + pp.w * 0.05, pp.y + 1, p.x + p.w + curbW, p.y, curbColor);
+
+        // 中央線
+        if (stripe) {
+          const lineW = p.w * 0.02;
+          drawPoly(ctx, p.x - lineW, p.y, pp.x - lineW, pp.y, pp.x + lineW, pp.y, p.x + lineW, p.y, '#fff');
+        }
+
+        // 車線区切り（点線）
+        if (stripe) {
+          const dashW = p.w * 0.01;
+          const laneOff = p.w * 0.33;
+          const laneOff2 = pp.w * 0.33;
+          drawPoly(ctx, p.x - laneOff - dashW, p.y, pp.x - laneOff2 - dashW, pp.y, pp.x - laneOff2 + dashW, pp.y, p.x - laneOff + dashW, p.y, '#999');
+          drawPoly(ctx, p.x + laneOff - dashW, p.y, pp.x + laneOff2 - dashW, pp.y, pp.x + laneOff2 + dashW, pp.y, p.x + laneOff + dashW, p.y, '#999');
+        }
+
+        // ビル
+        if (p.seg.hasBuilding) {
+          drawBuilding(p.seg, p.x, p.y, p.s, p.w);
+        }
+
+        // 街灯
+        if (p.seg.hasLight) {
+          drawStreetLight(p.x, p.y, p.s, -1, p.w);
+          drawStreetLight(p.x, p.y, p.s, 1, p.w);
+        }
+
+        // ゴール看板（最後の方）
+        if ((baseSegIdx + i) === TOTAL_SEGMENTS - 10) {
+          drawGoalSign(p.x, p.y, p.s, p.w);
+        }
+
+        // 障害物・アイテム（正確な位置を出すために pp と p の間で補間描画）
+        for (const obs of p.seg.obstacles) {
+          // セグメントの手前(pp)と奥(p)のちょうど中間(t=0.5)の位置を計算
+          const t = 0.5; 
+          const ox = (p.x + obs.x * p.w * 0.8) * (1-t) + (pp.x + obs.x * pp.w * 0.8) * t;
+          const oy = p.y * (1-t) + pp.y * t;
+          const os = p.s * (1-t) + pp.s * t;
+          drawObstacle(obs, ox, oy, os);
+        }
+        for (const item of p.seg.items) {
+          const t = 0.5;
+          const ix = (p.x + item.x * p.w) * (1-t) + (pp.x + item.x * pp.w) * t;
+          const iy = p.y * (1-t) + pp.y * t;
+          const is = p.s * (1-t) + pp.s * t;
+          drawItem(item, ix, iy, is);
+        }
+
+        // 豚キャラ（Z=2000付近のセグメントが来たら描画）
+        if (!playerDrawn && p.z <= 2000) {
+          // p(奥) と pp(手前) の間で補間して、Z=2000ぴったりの位置を出す
+          const t = (2000 - p.z) / (pp.z - p.z);
+          const interpX = p.x + (pp.x - p.x) * t;
+          const interpY = p.y + (pp.y - p.y) * t;
+          const interpW = p.w + (pp.w - p.w) * t;
+          const interpS = p.s + (pp.s - p.s) * t;
+          
+          const dynamicScale = 0.00008 * (interpS / 0.000126);
+          drawPig(LOGIC_W / 2 + playerX * (interpW * 0.8), interpY, dynamicScale);
+          playerDrawn = true;
+        }
+      }
+
+      // --- UI ---
+      drawUI();
+
+      // ステージクリア
+      if (gameState === 'stageClear') {
+        drawStageClear();
+      }
+
+      // ゲームオーバー
+      if (gameState === 'gameOver') {
+        drawGameOver();
+      }
+      
+      ctx.restore();
+    }
+
+    // --- UI描画 ---
+    function drawUI() {
+      // スコア
+      ctx.fillStyle = 'rgba(0,0,0,0.6)';
+      ctx.fillRect(10, 10, 200, 36);
+      ctx.fillStyle = '#ffd700';
+      ctx.font = 'bold 14px monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText(`SCORE: ${score}`, 20, 32);
+
+      // タイム
+      ctx.fillStyle = 'rgba(0,0,0,0.6)';
+      ctx.fillRect(LOGIC_W - 170, 10, 160, 36);
+      ctx.fillStyle = '#fff';
+      ctx.textAlign = 'right';
+      ctx.fillText(`TIME: ${time.toFixed(1)}`, LOGIC_W - 20, 32);
+
+      // 衝突回数
+      ctx.fillStyle = 'rgba(0,0,0,0.6)';
+      ctx.fillRect(LOGIC_W / 2 - 60, 10, 120, 36);
+      ctx.fillStyle = collisionCount > 0 ? '#f44' : '#4f4';
+      ctx.textAlign = 'center';
+      ctx.fillText(`MISS: ${collisionCount}`, LOGIC_W / 2, 32);
+
+      // 速度メーター
+      const spdPct = Math.min(speed / maxSpeed, 1.0);
+      ctx.fillStyle = 'rgba(0,0,0,0.6)';
+      ctx.fillRect(10, LOGIC_H - 30, 150, 18);
+      
+      // 速度に応じて色を変化（通常は青、MAXに近づくと黄色〜オレンジ）
+      let barColor = '#0af';
+      if (spdPct > 0.95) barColor = '#ffdd00';
+      if (turbo) barColor = '#ff4400';
+      
+      ctx.fillStyle = barColor;
+      ctx.fillRect(12, LOGIC_H - 28, 146 * spdPct, 14);
+      
+      // MAX時の発光エフェクト
+      if (spdPct > 0.98) {
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(12, LOGIC_H - 28, 146, 14);
+      }
+
+      ctx.fillStyle = '#fff';
+      ctx.font = 'bold 10px monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText(`SPEED ${spdPct > 0.98 ? 'MAX' : ''}`, 16, LOGIC_H - 17);
+
+
+      // 進捗バー
+      const progress = position / (TOTAL_SEGMENTS * SEG_LEN);
+      ctx.fillStyle = 'rgba(0,0,0,0.6)';
+      ctx.fillRect(10, 52, LOGIC_W - 20, 12);
+      ctx.fillStyle = '#4f4';
+      ctx.fillRect(12, 54, (LOGIC_W - 24) * Math.min(progress, 1), 8);
+      // ゴールマーク
+      ctx.fillStyle = '#ffd700';
+      ctx.font = '10px sans-serif';
+      ctx.textAlign = 'right';
+      ctx.fillText('🏁', LOGIC_W - 14, 63);
+      // 豚マーク
+      ctx.textAlign = 'left';
+      ctx.fillText('🐷', 10 + (LOGIC_W - 24) * Math.min(progress, 1), 63);
+    }
+
+    // --- タイトル画面 ---
+    function drawTitleScreen() {
+      // 背景
+      const grd = ctx.createLinearGradient(0, 0, 0, LOGIC_H);
+      grd.addColorStop(0, '#050520');
+      grd.addColorStop(1, '#1a0a2a');
+      ctx.fillStyle = grd;
+      ctx.fillRect(0, 0, LOGIC_W, LOGIC_H);
+
+      // 星
+      const t = performance.now() / 1000;
+      for (const star of stars) {
+        const alpha = 0.3 + Math.sin(t * 2 + star.twinkle) * 0.3;
+        ctx.fillStyle = `rgba(255,255,255,${alpha})`;
+        ctx.fillRect(star.x, star.y, star.size, star.size);
+      }
+
+      // タイトル
+      ctx.fillStyle = '#ffd700';
+      ctx.font = 'bold 44px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('TONTEKO', LOGIC_W / 2, 120);
+      ctx.font = 'bold 36px sans-serif';
+      ctx.fillText('爆速大冒険', LOGIC_W / 2, 170);
+
+
+      // 豚キャラ
+      drawPig(LOGIC_W / 2, 320, 0.00012);
+
+      // スタート
+      const blink = Math.sin(performance.now() / 400) > 0;
+      if (blink) {
+        ctx.fillStyle = '#fff';
+        ctx.font = 'bold 20px sans-serif';
+        ctx.fillText('TAP or PRESS ANY KEY to START', LOGIC_W / 2, 410);
+      }
+
+      // 操作説明
+      ctx.fillStyle = '#888';
+      ctx.font = '12px sans-serif';
+      ctx.fillText('← → : 移動　　SPACE / ↑ : ジャンプ', LOGIC_W / 2, 440);
+    }
+
+    // --- ステージクリア ---
+    function drawStageClear() {
+      // 暗転
+      ctx.fillStyle = 'rgba(0,0,0,0.5)';
+      ctx.fillRect(0, 0, LOGIC_W, LOGIC_H);
+
+      // 上部の帯（バナー）
+      ctx.fillStyle = '#e44';
+      ctx.fillRect(0, 50, LOGIC_W, 80);
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(-10, 50, LOGIC_W + 20, 80);
+
+      ctx.fillStyle = '#fff';
+      ctx.font = 'bold 48px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.shadowColor = 'rgba(0,0,0,0.5)';
+      ctx.shadowBlur = 10;
+      ctx.fillText('GOAL!!', LOGIC_W / 2, 108);
+      ctx.shadowBlur = 0;
+
+      ctx.fillStyle = '#ff6644';
+      ctx.font = 'bold 24px sans-serif';
+      ctx.fillText(`SCORE: ${score}`, LOGIC_W / 2, 270);
+
+      ctx.fillStyle = '#4f4';
+      ctx.font = 'bold 16px sans-serif';
+      ctx.fillText(`TIME BONUS: +${Math.floor(timeLeft) * 100}`, LOGIC_W / 2, 310);
+
+      const blink = Math.sin(performance.now() / 400) > 0;
+      if (blink) {
+        ctx.fillStyle = '#fff';
+        ctx.font = 'bold 18px sans-serif';
+        ctx.fillText('TAP or PRESS KEY for NEXT STAGE', LOGIC_W / 2, 380);
+      }
+    }
+
+    // --- リザルト画面 ---
+    function drawResultScreen() {
+      ctx.fillStyle = 'rgba(0,0,0,0.9)';
+      ctx.fillRect(0, 0, LOGIC_W, LOGIC_H);
+
+      ctx.fillStyle = '#fff';
+      ctx.font = 'bold 50px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('FINISH!', LOGIC_W / 2, 120);
+
+      ctx.font = '24px sans-serif';
+      ctx.fillText(`TIME: ${time.toFixed(2)}s`, LOGIC_W / 2, 200);
+      ctx.fillText(`COLLISIONS: ${collisionCount}`, LOGIC_W / 2, 250);
+
+      let rank = 'C';
+      if (time < 42 && collisionCount === 0) rank = 'S';
+      else if (time < 50 && collisionCount <= 2) rank = 'A';
+      else if (time < 65) rank = 'B';
+
+      ctx.font = 'bold 80px sans-serif';
+      ctx.fillStyle = (rank === 'S' || rank === 'A') ? '#ffdd00' : '#ffffff';
+      ctx.fillText(`RANK: ${rank}`, LOGIC_W / 2, 340);
+
+      ctx.font = '20px sans-serif';
+      ctx.fillStyle = '#aaa';
+      ctx.fillText('TAP or PRESS KEY to RETRY', LOGIC_W / 2, 420);
+    }
+
+    // --- 高精度ゲームループ ---
+    let lastTime = null;
+    function gameLoop(timestamp) {
+      if (!lastTime) {
+        lastTime = timestamp;
+        requestAnimationFrame(gameLoop);
+        return;
+      }
+      const dt = Math.min((timestamp - lastTime) / 1000, 0.05);
+      lastTime = timestamp;
+      update(dt);
+      draw();
+      requestAnimationFrame(gameLoop);
+    }
+
+    // キー入力でゲーム開始
+    window.addEventListener('keydown', (e) => {
+      if (gameState === 'title' || gameState === 'result') {
+        startGame();
+      }
+    });
+    canvas.addEventListener('click', () => {
+      if (gameState === 'title' || gameState === 'result') {
+        startGame();
+      }
+    });
+
+    // 開始
+    requestAnimationFrame(gameLoop);
+
+  </script>
+</body>
+
+</html>
